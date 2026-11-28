@@ -129,41 +129,101 @@ const Lift3D = (() => {
       const sc = seq([-1, 1]); return { f: p => sc(p.pos[2]), label: 'color = height' };
     }
 
-    function draw() {
+    function buildSceneData() {
       const cam = { yaw: st.yaw, pitch: st.pitch, projection: st.projection, cx: W / 2, cy: H / 2 + 12, scale: 190 * st.zoom };
-      const P = p => L.project(p, cam), col = colorer();
-      const sc = st.size && cols.find(c => c.name === st.size && c.type === 'number') && st.mode !== 'grid'
-        ? d3.scaleLinear().domain(d3.extent(data, r => +r[st.size])).range([2.5, 9]) : null;
+      const P = p => L.project(p, cam);
+      const col = colorer();
+      const sizeScale = st.size && cols.find(c => c.name === st.size && c.type === 'number') && st.mode !== 'grid'
+        ? d3.scaleLinear().domain(d3.extent(data, r => +r[st.size])).range([2.5, 9])
+        : null;
 
-      const cs = d3.range(8).map(i => [i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1]);
+      const corners = d3.range(8).map(i => [i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1]);
       const cubeEdges = [];
       d3.range(8).forEach(i => [1, 2, 4].forEach(b => {
-        if (!(i & b)) cubeEdges.push([cs[i], cs[i | b]]);
+        if (!(i & b)) cubeEdges.push({ from: P(corners[i]), to: P(corners[i | b]) });
       }));
-      cubeLayer.selectAll('line').data(cubeEdges).join('line')
-        .attr('x1', d => P(d[0]).sx)
-        .attr('y1', d => P(d[0]).sy)
-        .attr('x2', d => P(d[1]).sx)
-        .attr('y2', d => P(d[1]).sy)
-        .attr('stroke', 'var(--line)')
-        .attr('stroke-width', 1);
 
       const nearest = fn => [-1, 1].map(s => [s, P(fn(s)).depth]).sort((a, b) => a[1] - b[1])[0][0];
-      const sy = nearest(s => [0, s, -1]), sx = nearest(s => [s, 0, -1]);
-      const corner = [[-1, -1], [-1, 1], [1, -1], [1, 1]].map(c => [c, P([c[0], c[1], 0]).sx]).sort((a, b) => a[1] - b[1])[0][0];
+      const sy = nearest(s => [0, s, -1]);
+      const sx = nearest(s => [s, 0, -1]);
+      const bottomCorner = [[-1, -1], [-1, 1], [1, -1], [1, 1]]
+        .map(c => [c, P([c[0], c[1], 0]).sx])
+        .sort((a, b) => a[1] - b[1])[0][0];
+
       const [ax, ay, az] = lift.axes;
       const labels = [];
-      const addLabel = (pt, text, cls = 'm', anchor = 'middle') => {
-        const q = P(pt);
-        labels.push({ x: q.sx, y: q.sy, text: String(text), cls, anchor });
+      const addLabel = (position, text, cls = 'm', anchor = 'middle') => {
+        const projected = P(position);
+        labels.push({ x: projected.sx, y: projected.sy, text: String(text), cls, anchor });
       };
       ax.ticks.forEach(t => addLabel([t.pos, sy * 1.14, -1.08], t.text));
       ay.ticks.forEach(t => addLabel([sx * 1.14, t.pos, -1.08], t.text));
-      az.ticks.forEach(t => addLabel([corner[0] * 1.1, corner[1] * 1.1, t.pos], t.text, 'm', 'end'));
+      az.ticks.forEach(t => addLabel([bottomCorner[0] * 1.1, bottomCorner[1] * 1.1, t.pos], t.text, 'm', 'end'));
       addLabel([0, sy * 1.45, -1.2], ax.label, 'ax');
       addLabel([sx * 1.5, 0, -1.2], ay.label, 'ax');
-      addLabel([corner[0] * 1.2, corner[1] * 1.2, 1.12], az.label, 'ax');
-      labelLayer.selectAll('text').data(labels).join('text')
+      addLabel([bottomCorner[0] * 1.2, bottomCorner[1] * 1.2, 1.12], az.label, 'ax');
+
+      const grid = [];
+      if (st.mode === 'grid') {
+        const G = lift.meta.grid;
+        for (let i = 0; i < G.length - 1; i++) {
+          for (let j = 0; j < G[0].length - 1; j++) {
+            const rows = [G[i][j], G[i + 1][j], G[i + 1][j + 1], G[i][j + 1]];
+            const projected = rows.map(p => P(p.pos));
+            grid.push({
+              depth: d3.mean(projected, p => p.depth),
+              points: projected.map(p => [p.sx.toFixed(1), p.sy.toFixed(1)].join(',')).join(' '),
+              value: d3.mean(rows, p => p.value)
+            });
+          }
+        }
+        grid.sort((a, b) => b.depth - a.depth);
+      }
+
+      const points = lift.points.map(point => {
+        const projected = P(point.pos);
+        const radius = (st.mode === 'grid' ? 2.2 : sizeScale ? sizeScale(+point.row[st.size]) : 4.5) * projected.f;
+        return {
+          key: st.mode === 'grid' ? `${point.i}:${point.j}` : String(point.i),
+          point,
+          projected,
+          radius,
+          tip: Object.entries(point.row).map(([key, value]) => `${key}: ${value}`).join('\n')
+        };
+      }).sort((a, b) => b.projected.depth - a.projected.depth);
+
+      const drops = st.drop && st.mode !== 'grid' ? points.map(item => {
+        const base = P([item.point.pos[0], item.point.pos[1], -1]);
+        return { key: item.key, point: item.point, projected: item.projected, base };
+      }) : [];
+
+      return {
+        col,
+        cubeEdges,
+        labels,
+        grid,
+        points,
+        drops,
+        legendItems: col.cat || [],
+        legendLabel: col.cat ? '' : col.label,
+        pcaLabel: st.mode === 'pca'
+          ? `top 3 components keep ${Math.round(d3.sum(lift.meta.explained) * 100)}% of variance`
+          : null
+      };
+    }
+
+    function draw() {
+      const scene = buildSceneData();
+
+      cubeLayer.selectAll('line').data(scene.cubeEdges).join('line')
+        .attr('x1', d => d.from.sx)
+        .attr('y1', d => d.from.sy)
+        .attr('x2', d => d.to.sx)
+        .attr('y2', d => d.to.sy)
+        .attr('stroke', 'var(--line)')
+        .attr('stroke-width', 1);
+
+      labelLayer.selectAll('text').data(scene.labels).join('text')
         .attr('class', d => d.cls)
         .attr('x', d => d.x)
         .attr('y', d => d.y)
@@ -171,62 +231,37 @@ const Lift3D = (() => {
         .attr('dominant-baseline', 'middle')
         .text(d => d.text);
 
-      const grid = [];
-      if (st.mode === 'grid') {
-        const G = lift.meta.grid;
-        for (let i = 0; i < G.length - 1; i++) for (let j = 0; j < G[0].length - 1; j++) {
-          const q = [G[i][j], G[i + 1][j], G[i + 1][j + 1], G[i][j + 1]], pr = q.map(p => P(p.pos));
-          grid.push({
-            depth: d3.mean(pr, p => p.depth),
-            points: pr.map(p => [p.sx.toFixed(1), p.sy.toFixed(1)].join(',')).join(' '),
-            value: d3.mean(q, p => p.value)
-          });
-        }
-      }
-      grid.sort((a, b) => b.depth - a.depth);
-      gridLayer.selectAll('polygon').data(grid).join('polygon')
+      gridLayer.selectAll('polygon').data(scene.grid).join('polygon')
         .attr('points', d => d.points)
-        .attr('fill', d => col.val(d.value))
+        .attr('fill', d => scene.col.val(d.value))
         .attr('fill-opacity', .88)
         .attr('stroke', 'var(--bg)')
         .attr('stroke-width', .6);
 
-      const pointItems = lift.points.map(p => ({
-        key: st.mode === 'grid' ? `${p.i}:${p.j}` : String(p.i),
-        point: p,
-        projected: P(p.pos),
-        radius: (st.mode === 'grid' ? 2.2 : sc ? sc(+p.row[st.size]) : 4.5) * P(p.pos).f,
-        tip: Object.entries(p.row).map(([k, v]) => `${k}: ${v}`).join('\n')
-      })).sort((a, b) => b.projected.depth - a.projected.depth);
-
-      const dropItems = st.drop && st.mode !== 'grid' ? pointItems.map(d => {
-        const b = P([d.point.pos[0], d.point.pos[1], -1]);
-        return { key: d.key, point: d.point, projected: d.projected, base: b };
-      }) : [];
-      dropLayer.selectAll('line').data(dropItems, d => d.key).join('line')
+      dropLayer.selectAll('line').data(scene.drops, d => d.key).join('line')
         .attr('x1', d => d.projected.sx)
         .attr('y1', d => d.projected.sy)
         .attr('x2', d => d.base.sx)
         .attr('y2', d => d.base.sy)
-        .attr('stroke', d => col.f(d.point))
+        .attr('stroke', d => scene.col.f(d.point))
         .attr('stroke-opacity', .3);
 
       const points = pointLayer.selectAll('circle.point')
-        .data(pointItems, d => d.key);
+        .data(scene.points, d => d.key);
       const entered = points.enter().append('circle').attr('class', 'point');
       entered.append('title');
       entered.merge(points)
         .attr('cx', d => d.projected.sx.toFixed(1))
         .attr('cy', d => d.projected.sy.toFixed(1))
         .attr('r', d => d.radius.toFixed(2))
-        .attr('fill', d => col.f(d.point))
+        .attr('fill', d => scene.col.f(d.point))
         .attr('fill-opacity', .9)
         .attr('stroke', 'var(--bg)')
         .attr('stroke-width', .7);
       entered.merge(points).select('title').text(d => d.tip);
       points.exit().remove();
 
-      const legendItems = col.cat || [];
+      const legendItems = scene.legendItems;
       legendLayer.selectAll('g.legend-item').data(legendItems).join(
         enter => {
           const item = enter.append('g').attr('class', 'legend-item');
@@ -234,25 +269,24 @@ const Lift3D = (() => {
           item.append('text').attr('class', 't').attr('x', 10).attr('dominant-baseline', 'middle');
           return item;
         }
-      )
-        .attr('transform', (d, i) => `translate(18,${24 + i * 16})`);
+      ).attr('transform', (d, i) => `translate(18,${24 + i * 16})`);
       legendLayer.selectAll('g.legend-item circle').data(legendItems)
         .attr('fill', d => d[1]);
       legendLayer.selectAll('g.legend-item text').data(legendItems)
         .text(d => d[0]);
 
-      legendLayer.selectAll('text.legend-label').data([col.cat ? '' : col.label]).join('text')
+      legendLayer.selectAll('text.legend-label').data([scene.legendLabel]).join('text')
         .attr('class', 'm legend-label')
         .attr('x', 14)
-        .attr('y', col.cat ? 24 + col.cat.length * 16 + 6 : 18)
+        .attr('y', scene.legendItems.length ? 24 + scene.legendItems.length * 16 + 6 : 18)
         .text(d => d);
 
-      legendLayer.selectAll('text.pca-label').data(st.mode === 'pca' ? [lift.meta.explained] : []).join('text')
+      legendLayer.selectAll('text.pca-label').data(scene.pcaLabel ? [scene.pcaLabel] : []).join('text')
         .attr('class', 'm pca-label')
         .attr('x', W - 14)
         .attr('y', 18)
         .attr('text-anchor', 'end')
-        .text(d => `top 3 components keep ${Math.round(d3.sum(d) * 100)}% of variance`);
+        .text(d => d);
     }
 
     function relift() { cols = L.columns(data); lift = L.lift(data, st); draw(); }
