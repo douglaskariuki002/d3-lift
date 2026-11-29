@@ -3,7 +3,22 @@ const Lift3D = (() => {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const isNum = v => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && !(v instanceof Date) && isFinite(+v);
 
+  function validateData(data) {
+    if (!Array.isArray(data)) throw new TypeError('Lift3D data must be an array of objects');
+    if (data.length === 0) return;
+    const invalid = data.findIndex(row => row === null || typeof row !== 'object' || Array.isArray(row));
+    if (invalid !== -1) throw new TypeError(`Lift3D data row ${invalid} must be an object`);
+  }
+
+  function validateColumn(cols, name, label = 'Column') {
+    if (name && !cols.some(column => column.name === name)) {
+      throw new Error(`${label} '${name}' does not exist in the data`);
+    }
+  }
+
   function columns(data) {
+    validateData(data);
+    if (data.length === 0) return [];
     return Object.keys(data[0] || {}).map(name => {
       const vals = data.map(r => r[name]);
       const type = vals.every(v => v instanceof Date) ? 'date' : vals.every(isNum) ? 'number' : 'category';
@@ -51,17 +66,39 @@ const Lift3D = (() => {
   }
 
   L.lift = function (data, o = {}) {
-    const cols = columns(data), info = Object.fromEntries(cols.map(c => [c.name, c]));
+    validateData(data);
+    const cols = columns(data);
+    if (cols.length === 0) {
+      return { points: [], axes: [], meta: { mode: o.mode || 'axes' }, columns: [] };
+    }
+
+    const info = Object.fromEntries(cols.map(c => [c.name, c]));
     const nums = cols.filter(c => c.type === 'number').map(c => c.name);
     const mode = o.mode || 'axes';
     let points, axes, meta = { mode };
 
+    if (mode !== 'axes' && mode !== 'pca' && mode !== 'grid') {
+      throw new Error(`Unknown lift mode '${mode}'`);
+    }
+
     if (mode === 'axes') {
+      if (nums.length === 0) throw new Error('Axes mode requires at least one numeric column');
+      validateColumn(cols, o.x, 'X column');
+      validateColumn(cols, o.y, 'Y column');
+      validateColumn(cols, o.z, 'Z column');
       const n = [o.x || nums[0], o.y || nums[1] || nums[0], o.z || nums[2] || nums[0]];
+      n.forEach(name => {
+        if (info[name]?.type !== 'number') throw new Error(`Axes column '${name}' must be numeric`);
+      });
       axes = n.map(c => axisFor(data, c, info[c]));
-      points = data.map((row, i) => ({ i, row, pos: axes.map((a, k) => a.scale(row[n[k]])) }));
+      points = data.map((row, i) => ({ i, row, pos: axes.map((a, k) => a.scale(row[n[k]])) }))
+        .filter(point => point.pos.every(Number.isFinite));
     } else if (mode === 'pca') {
-      const M = data.map(r => nums.map(c => +r[c]));
+      if (nums.length === 0) throw new Error('PCA mode requires at least one numeric column');
+      const M = data.map(r => nums.map(c => isNum(r[c]) ? +r[c] : NaN));
+      if (M.some(row => row.some(value => !Number.isFinite(value)))) {
+        throw new Error('PCA mode requires numeric values with no missing or invalid entries');
+      }
       const mu = nums.map((_, j) => d3.mean(M, r => r[j])), sd = nums.map((_, j) => d3.deviation(M, r => r[j]) || 1);
       const { scores, explained } = pca(M.map(r => r.map((v, j) => (v - mu[j]) / sd[j])));
       meta.explained = explained;
@@ -71,8 +108,17 @@ const Lift3D = (() => {
       });
       points = data.map((row, i) => ({ i, row, pos: axes.map((a, k) => a.sc(scores[i][k])) }));
     } else {
+      if (nums.length === 0) throw new Error('Grid mode requires at least one numeric column');
       const rowCol = cols.find(c => c.type !== 'number')?.name;
-      const vc = o.columns || nums, n = data.length;
+      const vc = o.columns || nums;
+      vc.forEach(name => {
+        validateColumn(cols, name, 'Grid column');
+        if (info[name]?.type !== 'number') throw new Error(`Grid column '${name}' must be numeric`);
+      });
+      if (data.some(row => vc.some(name => !isNum(row[name])))) {
+        throw new Error('Grid mode requires numeric values with no missing or invalid entries');
+      }
+      const n = data.length;
       const all = data.flatMap(r => vc.map(c => +r[c]));
       const mk = v => d3.scaleLinear().domain([Math.min(0, d3.min(v)), d3.max(v)]).range([-1, 1]);
       const gs = mk(all).nice(), per = vc.map(c => mk(data.map(r => +r[c])));
@@ -94,6 +140,12 @@ const Lift3D = (() => {
   };
 
   L.project = function (p, cam) {
+    if (!Array.isArray(p) || p.length !== 3 || p.some(v => !Number.isFinite(v))) {
+      throw new TypeError('Lift3D project point must contain three finite coordinates');
+    }
+    if (!cam || typeof cam !== 'object') throw new TypeError('Lift3D camera must be an object');
+    if (!Number.isFinite(cam.scale) || cam.scale <= 0) throw new TypeError('Lift3D camera scale must be positive');
+
     const [x, y, z] = p, ca = Math.cos(cam.yaw), sa = Math.sin(cam.yaw), cb = Math.cos(cam.pitch), sb = Math.sin(cam.pitch);
     const x1 = x * ca - y * sa, y1 = x * sa + y * ca;
     const depth = y1 * cb - z * sb, up = y1 * sb + z * cb;
@@ -102,6 +154,8 @@ const Lift3D = (() => {
   };
 
   L.create = function (svgEl, data, opts) {
+    if (!svgEl || typeof svgEl !== 'object') throw new TypeError('Lift3D requires an SVG element');
+    validateData(data);
     const W = 800, H = 560, svg = d3.select(svgEl).attr('viewBox', `0 0 ${W} ${H}`);
     const st = Object.assign({ mode: 'axes', yaw: -0.7, pitch: 0.55, zoom: 1, projection: 'perspective', drop: true, spin: false }, opts);
     let lift, cols;
@@ -112,6 +166,7 @@ const Lift3D = (() => {
     const pointLayer = svg.append('g').attr('class', 'points');
     const labelLayer = svg.append('g').attr('class', 'labels');
     const legendLayer = svg.append('g').attr('class', 'legend');
+    const emptyLayer = svg.append('g').attr('class', 'empty-state');
 
     function colorer() {
       const seq = dom => d3.scaleSequential(d3.interpolateViridis).domain(dom);
@@ -130,6 +185,17 @@ const Lift3D = (() => {
     }
 
     function buildSceneData() {
+      if (!lift || !lift.points || lift.points.length === 0) {
+        emptyLayer.selectAll('text').data(['No data to display']).join('text')
+          .attr('class', 'm')
+          .attr('x', W / 2)
+          .attr('y', H / 2)
+          .attr('text-anchor', 'middle')
+          .text(d => d);
+        return { col: { f: () => 'transparent', val: () => 'transparent', cat: null, label: '' }, cubeEdges: [], labels: [], grid: [], points: [], drops: [], legendItems: [], legendLabel: '', pcaLabel: null };
+      }
+      emptyLayer.selectAll('text').remove();
+
       const cam = { yaw: st.yaw, pitch: st.pitch, projection: st.projection, cx: W / 2, cy: H / 2 + 12, scale: 190 * st.zoom };
       const P = p => L.project(p, cam);
       const col = colorer();
