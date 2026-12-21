@@ -67,14 +67,15 @@ const Lift3D = (() => {
 
   L.lift = function (data, o = {}) {
     validateData(data);
+    const options = normalizeOptions(o);
     const cols = columns(data);
     if (cols.length === 0) {
-      return { points: [], axes: [], meta: { mode: o.mode || 'axes' }, columns: [] };
+      return { points: [], axes: [], meta: { mode: options.mode }, columns: [] };
     }
 
     const info = Object.fromEntries(cols.map(c => [c.name, c]));
     const nums = cols.filter(c => c.type === 'number').map(c => c.name);
-    const mode = o.mode || 'axes';
+    const mode = options.mode;
     let points, axes, meta = { mode };
 
     if (mode !== 'axes' && mode !== 'pca' && mode !== 'grid') {
@@ -83,10 +84,10 @@ const Lift3D = (() => {
 
     if (mode === 'axes') {
       if (nums.length === 0) throw new Error('Axes mode requires at least one numeric column');
-      validateColumn(cols, o.x, 'X column');
-      validateColumn(cols, o.y, 'Y column');
-      validateColumn(cols, o.z, 'Z column');
-      const n = [o.x || nums[0], o.y || nums[1] || nums[0], o.z || nums[2] || nums[0]];
+      validateColumn(cols, options.x, 'X column');
+      validateColumn(cols, options.y, 'Y column');
+      validateColumn(cols, options.z, 'Z column');
+      const n = [options.x || nums[0], options.y || nums[1] || nums[0], options.z || nums[2] || nums[0]];
       n.forEach(name => {
         if (info[name]?.type !== 'number') throw new Error(`Axes column '${name}' must be numeric`);
       });
@@ -110,7 +111,7 @@ const Lift3D = (() => {
     } else {
       if (nums.length === 0) throw new Error('Grid mode requires at least one numeric column');
       const rowCol = cols.find(c => c.type !== 'number')?.name;
-      const vc = o.columns || nums;
+      const vc = options.columns || nums;
       vc.forEach(name => {
         validateColumn(cols, name, 'Grid column');
         if (info[name]?.type !== 'number') throw new Error(`Grid column '${name}' must be numeric`);
@@ -127,13 +128,13 @@ const Lift3D = (() => {
       points = []; meta.grid = data.map(() => []);
       data.forEach((row, i) => vc.forEach((c, j) => {
         const value = +row[c];
-        const p = { i, j, row, value, col: c, pos: [xs(c), ys(i), (o.normalize === 'column' ? per[j] : gs)(value)] };
+        const p = { i, j, row, value, col: c, pos: [xs(c), ys(i), (options.normalize === 'column' ? per[j] : gs)(value)] };
         points.push(p); meta.grid[i][j] = p;
       }));
       axes = [
         { label: 'columns', ticks: vc.map(c => ({ pos: xs(c), text: c })) },
         { label: rowCol || 'row', ticks: d3.range(n).filter(i => i % step === 0).map(i => ({ pos: ys(i), text: rowCol ? String(data[i][rowCol]) : String(i + 1) })) },
-        { label: 'value', ticks: o.normalize === 'column' ? [] : gs.ticks(5).map(t => ({ pos: gs(t), text: gs.tickFormat(5)(t) })) }
+        { label: 'value', ticks: options.normalize === 'column' ? [] : gs.ticks(5).map(t => ({ pos: gs(t), text: gs.tickFormat(5)(t) })) }
       ];
     }
     return { points, axes, meta, columns: cols };
@@ -373,3 +374,39 @@ const Lift3D = (() => {
   return L;
 })();
 window.Lift3D = Lift3D;
+Lift3D.defaults = Object.freeze({
+    mode: 'axes',
+    x: null,
+    y: null,
+    z: null,
+    color: null,
+    size: null,
+    columns: null,
+    normalize: null,
+    yaw: -0.7,
+    pitch: 0.55,
+    zoom: 1,
+    projection: 'perspective',
+    drop: true,
+    spin: false
+  });
+  const HEAVY_UPDATE_KEYS = Object.freeze(['mode', 'x', 'y', 'z', 'normalize', 'columns']);
+  const LIFT_MODES = new Set(['axes', 'pca', 'grid']);
+  const PROJECTION_MODES = new Set(['perspective', 'orthographic']);
+
+  function normalizeOptions(options = {}) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('Lift3D options must be an object');
+    }
+    const normalized = Object.assign({}, Lift3D.defaults, options);
+
+    if (!LIFT_MODES.has(normalized.mode)) throw new Error(`Unknown lift mode '${normalized.mode}'`);
+    if (!PROJECTION_MODES.has(normalized.projection)) throw new Error(`Unknown projection mode '${normalized.projection}'`);
+    if (!Number.isFinite(normalized.zoom) || normalized.zoom <= 0) throw new Error('Lift3D zoom must be positive');
+    if (!Number.isFinite(normalized.yaw)) throw new Error('Lift3D yaw must be a finite number');
+    if (!Number.isFinite(normalized.pitch)) throw new Error('Lift3D pitch must be a finite number');
+    if (typeof normalized.drop !== 'boolean') throw new TypeError('Lift3D drop must be a boolean');
+    if (typeof normalized.spin !== 'boolean') throw new TypeError('Lift3D spin must be a boolean');
+
+    return normalized;
+  }
